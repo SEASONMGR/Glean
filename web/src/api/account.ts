@@ -8,7 +8,7 @@ import type {
   DeviceView,
   Me,
   Tokens,
-} from '@/types/api'
+} from '../types/api'
 
 export function sendSmsCode(phone: string): Promise<{ expiresIn: number }> {
   return api({ url: '/auth/sms-code', method: 'post', data: { phone } })
@@ -53,6 +53,11 @@ export function listDevices(): Promise<DeviceView[]> {
 
 export function revokeDevice(id: string): Promise<void> {
   return api({ url: `/devices/${encodeURIComponent(id)}`, method: 'delete' })
+}
+
+/** 在线心跳：刷新当前设备 lastSeenAt */
+export function sendDeviceHeartbeat(): Promise<void> {
+  return api({ url: '/devices/heartbeat', method: 'post' })
 }
 
 export function listAudit(cursor?: string, limit = 10): Promise<AuditPage> {

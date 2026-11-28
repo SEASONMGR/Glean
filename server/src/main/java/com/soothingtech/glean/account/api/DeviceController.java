@@ -9,6 +9,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -28,7 +29,14 @@ public class DeviceController {
 
     @GetMapping
     public ApiResponse<List<DeviceView>> list(@AuthenticationPrincipal AuthPrincipal principal) {
-        return ApiResponse.ok(deviceService.list(principal.userId()));
+        return ApiResponse.ok(deviceService.list(principal.userId(), principal.deviceId()));
+    }
+
+    /** 在线心跳：前端定时调用，刷新当前设备的 lastSeenAt */
+    @PostMapping("/heartbeat")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void heartbeat(@AuthenticationPrincipal AuthPrincipal principal) {
+        deviceService.markSeen(principal.userId(), principal.deviceId());
     }
 
     /** 幂等：重复下线同一设备同样返回 204 */

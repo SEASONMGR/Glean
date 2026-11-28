@@ -11,6 +11,8 @@ import com.soothingtech.glean.common.Times;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +20,9 @@ import java.util.UUID;
 
 @Service
 public class DeviceService {
+
+    /** 超过该窗口没有心跳/活动即视为离线；前端心跳间隔为 60 秒 */
+    private static final Duration ONLINE_WINDOW = Duration.ofMinutes(3);
 
     private final DeviceRepository devices;
     private final TokenBlacklist blacklist;
@@ -45,9 +50,39 @@ public class DeviceService {
         return device.getId();
     }
 
-    public List<DeviceView> list(UUID userId) {
+    /** 刷新设备活跃时间（在线心跳）；已下线设备不复活 */
+    @Transactional
+    public void markSeen(UUID userId, String deviceId) {
+        if (deviceId == null || deviceId.isBlank()) {
+            return;
+        }
+        devices.findById(deviceId)
+                .filter(existing -> existing.getUserId().equals(userId))
+                .filter(existing -> existing.getRevokedAt() == null)
+                .ifPresent(existing -> {
+                    existing.markSeen();
+                    devices.save(existing);
+                });
+    }
+
+    /**
+     * 设备列表：只有未下线且最近有心跳的设备才算在线。
+     * 发起本次请求的设备必然在线，避免列表请求先于心跳落库时误显示离线。
+     */
+    public List<DeviceView> list(UUID userId, String currentDeviceId) {
+        OffsetDateTime now = OffsetDateTime.now();
         return devices.findByUserIdOrderByLastSeenAtDesc(userId).stream()
-                .map(d -> new DeviceView(d.getId(), d.getPlatform(), Times.of(d.getLastSeenAt()), Times.of(d.getRevokedAt())))
+                .map(d -> {
+                    boolean online = d.getRevokedAt() == null
+                            && (d.getId().equals(currentDeviceId)
+                                || d.getLastSeenAt().isAfter(now.minus(ONLINE_WINDOW)));
+                    return new DeviceView(
+                            d.getId(),
+                            d.getPlatform(),
+                            Times.of(d.getLastSeenAt()),
+                            Times.of(d.getRevokedAt()),
+                            online);
+                })
                 .toList();
     }
 

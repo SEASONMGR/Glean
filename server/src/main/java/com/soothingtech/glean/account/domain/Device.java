@@ -53,6 +53,11 @@ public class Device {
         }
     }
 
+    /** 在线心跳：只刷新活跃时间，不改变下线状态 */
+    public void markSeen() {
+        this.lastSeenAt = OffsetDateTime.now();
+    }
+
     public void revoke() {
         this.revokedAt = OffsetDateTime.now();
     }

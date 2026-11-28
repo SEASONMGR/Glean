@@ -97,6 +97,7 @@ public class AuthService {
         String device = deviceId != null && !deviceId.isBlank()
                 ? deviceId
                 : normalizeDevice(tokenDevice);
+        devices.markSeen(user.getId(), device);
         return issueTokens(user, device);
     }
 

@@ -17,7 +17,7 @@ Content-Type: application/json
   "phone": "{{phone}}",
   "code": "123456",
   "deviceId": "dev-A",
-  "platform": "Android"
+  "platform": "Web"
 }
 
 ### 3. 当前身份
@@ -72,6 +72,10 @@ Content-Type: application/json
 
 ### 8. 设备列表
 GET {{host}}/devices
+Authorization: Bearer {{access_token}}
+
+### 8.1 设备在线心跳（前端每 60 秒调用，刷新 lastSeenAt）
+POST {{host}}/devices/heartbeat
 Authorization: Bearer {{access_token}}
 
 ### 9. 远程下线（幂等，重复调用仍 204）

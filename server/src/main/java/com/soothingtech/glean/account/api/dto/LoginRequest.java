@@ -6,7 +6,7 @@ import jakarta.validation.constraints.Size;
 
 /**
  * 登录请求：手机号 + 验证码（文档 5.7.3.2 第 129 行）。
- * deviceId 对应 JWT 的 dev claim；platform 用于设备列表展示（Android / Web / iOS）。
+ * deviceId 对应 JWT 的 dev claim；platform 用于设备列表展示（如 Web / iOS）。
  */
 public record LoginRequest(
         @NotBlank(message = "手机号不能为空")
