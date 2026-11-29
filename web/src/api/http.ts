@@ -4,10 +4,12 @@ import axios, {
   type InternalAxiosRequestConfig,
 } from 'axios'
 import { ElMessage } from 'element-plus'
-import type { ApiEnvelope, ApiErrorBody, Tokens } from '@/types/api'
+import type { ApiEnvelope, ApiErrorBody, Tokens } from '../types/api'
 
 const TOKEN_KEY = 'glean.tokens'
 const DEVICE_KEY = 'glean.deviceId'
+/** 开发期由 Vite 代理转发到 8080，生产同源部署 */
+const API_BASE_URL = '/api/v1'
 
 /** 业务错误：携带后端错误码，页面据此决定提示文案 */
 export class ApiError extends Error {
@@ -21,6 +23,11 @@ export class ApiError extends Error {
 
 /** 错误码文案。与后端 5.8.1 定义一致 */
 const CODE_MESSAGES: Record<string, string> = {
+  E1001: '该来源暂不支持，可转发给助手',
+  E1002: '文件过大，请压缩后重试',
+  E1003: '重复消息已静默去重',
+  E1004: '机器人已离线，可手动投递',
+  E1005: '外部推理服务未启动或无法连接，请确认推理服务已运行（默认 127.0.0.1:8001）',
   E5001: '登录已失效，请重新登录',
   E5002: '无权访问该资源',
   E5003: '数据已被其他设备修改，请刷新',
@@ -28,6 +35,7 @@ const CODE_MESSAGES: Record<string, string> = {
   E5005: '授权级别不足，请先调整授权',
   E5006: '验证码错误或已过期',
   E9001: '输入不合法，请检查后重试',
+  E9003: '操作过于频繁，请稍后再试',
 }
 
 export function loadTokens(): Tokens | null {
@@ -49,7 +57,7 @@ export function clearTokens(): void {
   localStorage.removeItem(TOKEN_KEY)
 }
 
-/** 浏览器端的稳定设备标识，对应 JWT 的 dev claim */
+/** 浏览器端稳定设备标识，对应 JWT 的 dev claim */
 export function ensureDeviceId(): string {
   let id = localStorage.getItem(DEVICE_KEY)
   if (!id) {
@@ -67,7 +75,7 @@ export function onUnauthorized(handler: () => void): void {
 }
 
 const http = axios.create({
-  baseURL: '/api/v1',
+  baseURL: API_BASE_URL,
   timeout: 15000,
 })
 
@@ -92,9 +100,11 @@ function refreshAccessToken(): Promise<string | null> {
     const tokens = loadTokens()
     if (!tokens?.refreshToken) return null
     try {
-      const response = await axios.post<ApiEnvelope<Tokens>>('/api/v1/auth/refresh', {
-        refreshToken: tokens.refreshToken,
-      })
+      const response = await axios.post<ApiEnvelope<Tokens>>(
+        `${API_BASE_URL}/auth/refresh`,
+        { refreshToken: tokens.refreshToken },
+        { timeout: 15000 },
+      )
       const next = response.data.data
       saveTokens(next)
       return next.accessToken
@@ -115,8 +125,8 @@ interface RetryableConfig extends InternalAxiosRequestConfig {
   _retried?: boolean
 }
 
-function isAuthEndpoint(url?: string): boolean {
-  return !!url && url.startsWith('/auth/')
+function isPublicAuthEndpoint(url?: string): boolean {
+  return url === '/auth/login' || url === '/auth/refresh' || url === '/auth/sms-code'
 }
 
 http.interceptors.response.use(
@@ -130,7 +140,7 @@ http.interceptors.response.use(
     const body = error.response.data as ApiErrorBody | undefined
     const config = error.config as RetryableConfig | undefined
 
-    if (status === 401 && config && !config._retried && !isAuthEndpoint(config.url)) {
+    if (status === 401 && config && !config._retried && !isPublicAuthEndpoint(config.url)) {
       config._retried = true
       const token = await refreshAccessToken()
       if (token) {
@@ -142,9 +152,12 @@ http.interceptors.response.use(
     }
 
     const code = body?.code ?? `HTTP_${status}`
-    // 5xx 多为网关/后端未就绪，直接说人话，别把状态码甩给用户
     const fallback = status >= 500 ? '服务暂时不可用，请稍后重试' : `请求失败（${status}）`
-    const message = CODE_MESSAGES[code] ?? body?.message ?? fallback
+    // 附件/推理服务的具体原因（大小、地址、模型状态）优先用后端文案，避免被通用映射覆盖
+    const preferServerMessage = (code === 'E1002' || code === 'E1005') && Boolean(body?.message)
+    const message = preferServerMessage
+      ? (body?.message as string)
+      : (CODE_MESSAGES[code] ?? body?.message ?? fallback)
     throw new ApiError(code, message)
   },
 )
@@ -152,14 +165,22 @@ http.interceptors.response.use(
 /** 统一请求入口：解开 {code,data} 包封，只返回 data */
 export async function api<T>(config: AxiosRequestConfig): Promise<T> {
   const response = await http.request<ApiEnvelope<T>>(config)
+  // 204 无响应体（心跳、登出、下线等），直接视为成功
+  if (response.status === 204) return undefined as T
   const envelope = response.data
   if (envelope.code !== '0') {
-    throw new ApiError(envelope.code, CODE_MESSAGES[envelope.code] ?? '请求失败')
+    const body = response.data as unknown as ApiErrorBody
+    throw new ApiError(envelope.code, body.message || CODE_MESSAGES[envelope.code] || '请求失败')
   }
   return envelope.data
 }
 
+/** 二进制下载（用于加密附件解密后预览/下载，自动携带 Bearer 与 401 刷新） */
+export async function apiBlob(url: string): Promise<Blob> {
+  const response = await http.request<Blob>({ url, method: 'get', responseType: 'blob' })
+  return response.data
+}
+
 export function notifyError(error: unknown): void {
-  const message = error instanceof ApiError ? error.message : '操作失败，请稍后重试'
-  ElMessage.error(message)
+  ElMessage.error(error instanceof ApiError ? error.message : '操作失败，请稍后重试')
 }
