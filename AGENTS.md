@@ -9,6 +9,7 @@ Glean（拾零）is a Chinese AI scheduling assistant built as a modular monolit
 - `external/` — standalone FastAPI OCR/ASR service on `8001` (Python 3.10–3.12). Not part of Maven or pnpm builds. With `glean.external.auto-start=true` (default in `application.yml`) the backend launches it from `.venv` on startup and stops it on shutdown; tests skip this. First-time venv/model setup is still manual (`external/README.md`).
 - `infra/docker-compose.yml` — PostgreSQL 16 (`5432`) + Redis 7 (`6379`). MinIO is optional and behind the `storage` profile.
 - `docs/` — design docs and `docs/contract/enums.json` (enum contract source).
+- `skills/` — vendored Matt Pocock engineering skills (MIT, snapshot of `mattpocock/skills`). Install notes in `skills/README.md`; not part of Maven, pnpm or any build.
 - There is no CI, lint, formatter, or frontend test setup. Do not go looking for them.
 
 ## Commands (PowerShell, run in the stated directory)
@@ -74,3 +75,18 @@ uvicorn app:app --host 0.0.0.0 --port 8001
 - Login for local development: phone `13800000000`, code `123456` (`glean.auth.dev-fixed-code`); Postgres uses database `glean`, user `glean`, password `glean_dev_pwd`.
 - `server/http/auth.http` and `server/http/ingest.http` contain ready-to-send IDEA HTTP requests for the implemented APIs.
 - Interface contract: `docs/5.7.3接口设计.md`; module design: `docs/概要设计-初稿.md`. Where docs conflict with code or `pom.xml`, trust the code.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in the team repo's GitHub Issues (`SoothingTech/Glean`), via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Five canonical triage roles, each label string equal to its role name. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` at the repo root plus `docs/adr/`. See `docs/agents/domain.md`.
+
