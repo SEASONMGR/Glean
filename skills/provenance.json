@@ -1,0 +1,174 @@
+{
+  "sourceRepo": "https://github.com/mattpocock/skills",
+  "commit": "5863806dd4e15c63174bee4e7515a4256792ecfa",
+  "commitDate": "2026-11-12 08:42:38 +0000",
+  "vendoredAt": "2026-12-07",
+  "vendoredInto": "skills/",
+  "license": "MIT (see skills/LICENSE)",
+  "layout": "flat: skills/<name>/SKILL.md",
+  "renamed": {
+    "grill-me": "grill-me-mp",
+    "prototype": "prototype-mp"
+  },
+  "skillCount": 39,
+  "skills": [
+    {
+      "group": "engineering",
+      "name": "ask-matt"
+    },
+    {
+      "group": "engineering",
+      "name": "code-review"
+    },
+    {
+      "group": "engineering",
+      "name": "codebase-design"
+    },
+    {
+      "group": "engineering",
+      "name": "diagnosing-bugs"
+    },
+    {
+      "group": "engineering",
+      "name": "domain-modeling"
+    },
+    {
+      "group": "engineering",
+      "name": "grill-with-docs"
+    },
+    {
+      "group": "engineering",
+      "name": "implement"
+    },
+    {
+      "group": "engineering",
+      "name": "implement-spec"
+    },
+    {
+      "group": "engineering",
+      "name": "improve-codebase-architecture"
+    },
+    {
+      "group": "engineering",
+      "name": "pr"
+    },
+    {
+      "group": "engineering",
+      "name": "prototype-mp",
+      "sourceName": "prototype"
+    },
+    {
+      "group": "engineering",
+      "name": "research"
+    },
+    {
+      "group": "engineering",
+      "name": "retro"
+    },
+    {
+      "group": "engineering",
+      "name": "setup-matt-pocock-skills"
+    },
+    {
+      "group": "engineering",
+      "name": "tdd"
+    },
+    {
+      "group": "engineering",
+      "name": "to-spec"
+    },
+    {
+      "group": "engineering",
+      "name": "to-tickets"
+    },
+    {
+      "group": "engineering",
+      "name": "triage"
+    },
+    {
+      "group": "engineering",
+      "name": "wayfinder"
+    },
+    {
+      "group": "engineering",
+      "name": "wizard"
+    },
+    {
+      "group": "in-progress",
+      "name": "chief-of-staff"
+    },
+    {
+      "group": "in-progress",
+      "name": "claude-handoff"
+    },
+    {
+      "group": "in-progress",
+      "name": "loop-me"
+    },
+    {
+      "group": "in-progress",
+      "name": "setup-ts-deep-modules"
+    },
+    {
+      "group": "in-progress",
+      "name": "software-factory"
+    },
+    {
+      "group": "in-progress",
+      "name": "writing-beats"
+    },
+    {
+      "group": "in-progress",
+      "name": "writing-fragments"
+    },
+    {
+      "group": "in-progress",
+      "name": "writing-shape"
+    },
+    {
+      "group": "misc",
+      "name": "git-guardrails-claude-code"
+    },
+    {
+      "group": "misc",
+      "name": "migrate-to-shoehorn"
+    },
+    {
+      "group": "misc",
+      "name": "scaffold-exercises"
+    },
+    {
+      "group": "misc",
+      "name": "setup-pre-commit"
+    },
+    {
+      "group": "productivity",
+      "name": "grill-me-mp",
+      "sourceName": "grill-me"
+    },
+    {
+      "group": "productivity",
+      "name": "grilling"
+    },
+    {
+      "group": "productivity",
+      "name": "handoff"
+    },
+    {
+      "group": "productivity",
+      "name": "teach"
+    },
+    {
+      "group": "productivity",
+      "name": "to-questionnaire"
+    },
+    {
+      "group": "productivity",
+      "name": "wait-what"
+    },
+    {
+      "group": "productivity",
+      "name": "writing-for-agents"
+    }
+  ]
+}
