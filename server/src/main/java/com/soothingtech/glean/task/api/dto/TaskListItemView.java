@@ -17,6 +17,7 @@ public record TaskListItemView(
         BigDecimal confidence,
         String status,
         String statusLabel,
+        String timePrecision,
         String degradedReason,
         int version,
         UUID sourceMessageId,

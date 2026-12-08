@@ -68,6 +68,10 @@ public class Task {
     @Column(name = "evidence", nullable = false)
     private Map<String, Object> evidence = new LinkedHashMap<>();
 
+    /** 时间解析精度（V6 新增列）：DAY/HOUR/MINUTE/RANGE/UNKNOWN，见 {@link com.soothingtech.glean.task.extract.TimePrecision} */
+    @Column(name = "time_precision", length = 16)
+    private String timePrecision;
+
     @Column(name = "degraded_reason", length = 32)
     private String degradedReason;
 
@@ -210,6 +214,14 @@ public class Task {
 
     public void setEvidence(Map<String, Object> evidence) {
         this.evidence = evidence == null ? new LinkedHashMap<>() : new LinkedHashMap<>(evidence);
+    }
+
+    public String getTimePrecision() {
+        return timePrecision;
+    }
+
+    public void setTimePrecision(String timePrecision) {
+        this.timePrecision = timePrecision;
     }
 
     public String getDegradedReason() {

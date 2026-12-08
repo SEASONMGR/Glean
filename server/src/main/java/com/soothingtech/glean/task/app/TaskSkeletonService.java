@@ -103,7 +103,10 @@ public class TaskSkeletonService {
         evidence.put("sourceType", sourceType != null ? sourceType : sourceOf(fragment.get()));
         evidence.put("fingerprint", fingerprint != null ? fingerprint : fragment.get().fingerprint());
 
-        Draft draft = extractSafely(originText, messageId, fingerprintForLog);
+        // 时间以消息捕获时间为基准，而不是 now()：补投的旧消息也要算对（#31）
+        java.time.OffsetDateTime basis = fragment.get().capturedAt() != null
+                ? fragment.get().capturedAt() : capturedAt;
+        Draft draft = extractSafely(originText, basis, messageId, fingerprintForLog);
         mergeEvidence(evidence, draft);
         TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
         String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
@@ -112,6 +115,10 @@ public class TaskSkeletonService {
                 title, type, SKELETON_CONFIDENCE, TaskStatus.CANDIDATE, evidence);
         // B3：降级原因必须落到 task.degraded_reason 列，列表/详情才看得到
         task.setDegradedReason(draft.degradedReason());
+        task.setWindowStart(draft.windowStart());
+        task.setWindowEnd(draft.windowEnd());
+        task.setDeadline(draft.deadline());
+        task.setTimePrecision(draft.hasTime() ? draft.timePrecision().code() : null);
 
         try {
             taskRepository.saveAndFlush(task);
@@ -132,9 +139,10 @@ public class TaskSkeletonService {
      * 抽取永不让任务丢失：识别不出、词典不可用、证据区间异常，一律降级。
      * 只有"代码自身算错"（证据越界）会被记录成 degradedReason，仍然落库。
      */
-    private Draft extractSafely(String originText, UUID messageId, String fingerprint) {
+    private Draft extractSafely(String originText, java.time.OffsetDateTime capturedAt,
+                               UUID messageId, String fingerprint) {
         try {
-            return ruleExtractor.extract(originText);
+            return ruleExtractor.extract(originText, capturedAt);
         } catch (EvidenceOutOfRangeException e) {
             // B4：只记 messageId + fingerprint，绝不出现原文或原文片段
             log.warn("抽取证据区间越界，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
@@ -152,6 +160,7 @@ public class TaskSkeletonService {
         evidence.put("evidence", spans);
         evidence.put("confidenceParts", draft.confidenceParts());
         evidence.put("degraded", draft.degraded());
+        evidence.put("timePrecision", draft.timePrecision().code());
         if (draft.degraded()) {
             evidence.put("degradedReason", draft.degradedReason());
         }
