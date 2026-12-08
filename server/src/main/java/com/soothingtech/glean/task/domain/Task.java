@@ -1,0 +1,217 @@
+package com.soothingtech.glean.task.domain;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
+import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * 任务实体，对应表 task（概要设计 5.6.2 / 5.7.3.4）。
+ *
+ * <p>{@code type} 以中文 db 值落库（列 {@code typeDb}，对外经 {@link #getType()} 转回枚举），
+ * {@code status} 以 code 落库；字符串常量只出现在枚举里，实体不再散落字面量。
+ */
+@Entity
+@Table(name = "task")
+public class Task {
+
+    @Id
+    @Column(name = "id", nullable = false)
+    private UUID id;
+
+    @Column(name = "user_id", nullable = false)
+    private UUID userId;
+
+    @Column(name = "source_message_id", nullable = false)
+    private UUID sourceMessageId;
+
+    @Column(name = "title", nullable = false, length = 60)
+    private String title;
+
+    /** 以 {@link TaskType#dbValue()} 的中文值落库（enums.json: TaskType.db） */
+    @Column(name = "type", nullable = false, length = 16)
+    private String typeDb;
+
+    @Column(name = "window_start")
+    private OffsetDateTime windowStart;
+
+    @Column(name = "window_end")
+    private OffsetDateTime windowEnd;
+
+    @Column(name = "deadline")
+    private OffsetDateTime deadline;
+
+    @Column(name = "place_id")
+    private UUID placeId;
+
+    @Column(name = "confidence", nullable = false, precision = 3, scale = 2)
+    private BigDecimal confidence;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", nullable = false, length = 16)
+    private TaskStatus status;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "evidence", nullable = false)
+    private Map<String, Object> evidence = new LinkedHashMap<>();
+
+    @Column(name = "degraded_reason", length = 32)
+    private String degradedReason;
+
+    /** 乐观锁版本号（5.7.3.4：PATCH 携带 If-Match，冲突 E5003） */
+    @Version
+    @Column(name = "version", nullable = false)
+    private int version;
+
+    @Column(name = "created_at", nullable = false)
+    private OffsetDateTime createdAt;
+
+    @Column(name = "updated_at", nullable = false)
+    private OffsetDateTime updatedAt;
+
+    protected Task() {
+    }
+
+    public Task(UUID id,
+                UUID userId,
+                UUID sourceMessageId,
+                String title,
+                TaskType type,
+                BigDecimal confidence,
+                TaskStatus status,
+                Map<String, Object> evidence) {
+        this.id = id == null ? UUID.randomUUID() : id;
+        this.userId = userId;
+        this.sourceMessageId = sourceMessageId;
+        this.title = title;
+        this.typeDb = type == null ? null : type.dbValue();
+        this.confidence = confidence == null ? BigDecimal.ZERO : confidence;
+        this.status = status == null ? TaskStatus.CANDIDATE : status;
+        this.evidence = evidence == null ? new LinkedHashMap<>() : new LinkedHashMap<>(evidence);
+        this.version = 0;
+        this.createdAt = OffsetDateTime.now();
+        this.updatedAt = this.createdAt;
+    }
+
+    /** 由落库中文值转回枚举 */
+    public TaskType getType() {
+        return TaskType.fromDbValue(typeDb);
+    }
+
+    public void setType(TaskType type) {
+        this.typeDb = type == null ? null : type.dbValue();
+        touch();
+    }
+
+    public void changeStatus(TaskStatus target) {
+        this.status = target;
+        touch();
+    }
+
+    private void touch() {
+        this.updatedAt = OffsetDateTime.now();
+    }
+
+    public UUID getId() {
+        return id;
+    }
+
+    public UUID getUserId() {
+        return userId;
+    }
+
+    public UUID getSourceMessageId() {
+        return sourceMessageId;
+    }
+
+    public String getTitle() {
+        return title;
+    }
+
+    public String getTypeDb() {
+        return typeDb;
+    }
+
+    public OffsetDateTime getWindowStart() {
+        return windowStart;
+    }
+
+    public void setWindowStart(OffsetDateTime windowStart) {
+        this.windowStart = windowStart;
+    }
+
+    public OffsetDateTime getWindowEnd() {
+        return windowEnd;
+    }
+
+    public void setWindowEnd(OffsetDateTime windowEnd) {
+        this.windowEnd = windowEnd;
+    }
+
+    public OffsetDateTime getDeadline() {
+        return deadline;
+    }
+
+    public void setDeadline(OffsetDateTime deadline) {
+        this.deadline = deadline;
+    }
+
+    public UUID getPlaceId() {
+        return placeId;
+    }
+
+    public void setPlaceId(UUID placeId) {
+        this.placeId = placeId;
+    }
+
+    public BigDecimal getConfidence() {
+        return confidence;
+    }
+
+    public void setConfidence(BigDecimal confidence) {
+        this.confidence = confidence;
+    }
+
+    public TaskStatus getStatus() {
+        return status;
+    }
+
+    public Map<String, Object> getEvidence() {
+        return evidence;
+    }
+
+    public void setEvidence(Map<String, Object> evidence) {
+        this.evidence = evidence == null ? new LinkedHashMap<>() : new LinkedHashMap<>(evidence);
+    }
+
+    public String getDegradedReason() {
+        return degradedReason;
+    }
+
+    public void setDegradedReason(String degradedReason) {
+        this.degradedReason = degradedReason;
+    }
+
+    public int getVersion() {
+        return version;
+    }
+
+    public OffsetDateTime getCreatedAt() {
+        return createdAt;
+    }
+
+    public OffsetDateTime getUpdatedAt() {
+        return updatedAt;
+    }
+}
