@@ -46,8 +46,6 @@ public class TaskSkeletonService {
     /** 本片固定的置信度（#33 之前不参与真实计算） */
     public static final BigDecimal SKELETON_CONFIDENCE = new BigDecimal("0.50");
 
-    /** 标题上限 60 字，与 task.title varchar(60) 一致 */
-    private static final int TITLE_MAX = 60;
 
     /** 抽取未命中时的占位标题：title 列 NOT NULL，用固定文案 + evidence.degraded 区分"猜的"与"没猜出来的" */
     static final String FALLBACK_TITLE = "待识别任务";
@@ -99,17 +97,21 @@ public class TaskSkeletonService {
         }
 
         String originText = fragment.get().text() == null ? text : fragment.get().text();
+        // B4：日志禁止出现原文；排障只靠 messageId + fingerprint
+        String fingerprintForLog = fingerprint != null ? fingerprint : fragment.get().fingerprint();
         Map<String, Object> evidence = new LinkedHashMap<>();
         evidence.put("sourceType", sourceType != null ? sourceType : sourceOf(fragment.get()));
         evidence.put("fingerprint", fingerprint != null ? fingerprint : fragment.get().fingerprint());
 
-        Draft draft = extractSafely(originText);
+        Draft draft = extractSafely(originText, messageId, fingerprintForLog);
         mergeEvidence(evidence, draft);
         TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
         String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
 
         Task task = new Task(UUID.randomUUID(), userId, messageId,
                 title, type, SKELETON_CONFIDENCE, TaskStatus.CANDIDATE, evidence);
+        // B3：降级原因必须落到 task.degraded_reason 列，列表/详情才看得到
+        task.setDegradedReason(draft.degradedReason());
 
         try {
             taskRepository.saveAndFlush(task);
@@ -130,14 +132,15 @@ public class TaskSkeletonService {
      * 抽取永不让任务丢失：识别不出、词典不可用、证据区间异常，一律降级。
      * 只有"代码自身算错"（证据越界）会被记录成 degradedReason，仍然落库。
      */
-    private Draft extractSafely(String originText) {
+    private Draft extractSafely(String originText, UUID messageId, String fingerprint) {
         try {
             return ruleExtractor.extract(originText);
         } catch (EvidenceOutOfRangeException e) {
-            log.warn("抽取证据区间越界，降级落库 text={}", abbreviate(originText), e);
+            // B4：只记 messageId + fingerprint，绝不出现原文或原文片段
+            log.warn("抽取证据区间越界，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
             return Draft.degraded("EVIDENCE_OUT_OF_RANGE", Map.of());
         } catch (RuntimeException e) {
-            log.warn("抽取失败，降级落库 text={}", abbreviate(originText), e);
+            log.warn("抽取失败，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
             return Draft.degraded("EXTRACT_FAILED", Map.of());
         }
     }
@@ -161,29 +164,9 @@ public class TaskSkeletonService {
         return node;
     }
 
-    private static String abbreviate(String text) {
-        if (text == null) {
-            return null;
-        }
-        return text.length() <= 40 ? text : text.substring(0, 40) + "…";
-    }
 
     private static String sourceOf(MessageFragment fragment) {
         return fragment.sourceId() == null ? null : fragment.sourceId().code();
     }
 
-    /** 标题取原文第一行/第一句，去空白后按 code point 截到 60 字 */
-    static String deriveTitle(String text) {
-        String normalized = text == null ? "" : text.strip();
-        if (normalized.isEmpty()) {
-            return FALLBACK_TITLE;
-        }
-        String firstLine = normalized.split("\\R", 2)[0].strip();
-        String candidate = firstLine.isEmpty() ? normalized : firstLine;
-        int[] points = candidate.codePoints().toArray();
-        if (points.length <= TITLE_MAX) {
-            return candidate;
-        }
-        return new String(points, 0, TITLE_MAX);
-    }
 }

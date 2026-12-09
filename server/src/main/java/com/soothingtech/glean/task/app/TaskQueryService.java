@@ -115,7 +115,7 @@ public class TaskQueryService implements TaskQueryFacade {
                 task.getConfidence(),
                 task.getStatus().code(),
                 task.getStatus().label(),
-                task.getEvidence(),
+                flattenEvidence(task.getEvidence()),
                 task.getSourceMessageId(),
                 toSource(fragment),
                 task.getDegradedReason(),
@@ -193,6 +193,34 @@ public class TaskQueryService implements TaskQueryFacade {
         } catch (DateTimeParseException | IllegalArgumentException e) {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400, "cursor 不是合法的时间或编号");
         }
+    }
+
+    /**
+     * B6：把库里带信封的 evidence 投影成 5.7.3:301 的扁平映射。
+     *
+     * <p>库内结构：{@code {sourceType, fingerprint, evidence:{type:{span,text},...}, confidenceParts, degraded, degradedReason}}
+     * <p>出参结构：{@code {type:{span,text}, title:{span,text}, typeEvidenceMissing:true, ...}}
+     *
+     * <p>只做投影，<b>不改库、不改文档</b>——jsonb 一旦有生产数据，改形状就要迁移。
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> flattenEvidence(Map<String, Object> stored) {
+        Map<String, Object> flat = new java.util.LinkedHashMap<>();
+        if (stored == null || stored.isEmpty()) {
+            return flat;
+        }
+        Object inner = stored.get("evidence");
+        if (inner instanceof Map<?, ?> spans) {
+            spans.forEach((field, node) -> flat.put(String.valueOf(field), node));
+        }
+        if (Boolean.TRUE.equals(stored.get("degraded"))) {
+            flat.put("degraded", true);
+            Object reason = stored.get("degradedReason");
+            if (reason != null) {
+                flat.put("degradedReason", reason);
+            }
+        }
+        return flat;
     }
 
     private static TaskSourceView toSource(MessageFragment fragment) {

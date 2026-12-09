@@ -2,25 +2,30 @@ package com.soothingtech.glean.task.extract;
 
 import com.soothingtech.glean.ingest.pipeline.RulePrefilter;
 import com.soothingtech.glean.task.domain.TaskType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 规则抽取（#30）：判类型 + 生成标题 + 记录字段级证据区间。
+ * 规则抽取（#30）：判类型 + 生成标题 + 记录字段级证据区间。含 PR #56 评审返修。
  *
  * <p>类型判定<b>只读复用</b> ingest 的 {@link RulePrefilter}（已加载 {@code lexicon_entry} 的 Aho-Corasick Trie），
  * 不修改 ingest 任何代码，也不直接查 {@code lexicon_entry} 表。
- *
- * <p>本片不做时间/地点解析（#31/#32），二者由接入层保持为空。
  *
  * <p>关键约定：
  * <ul>
  *   <li>证据区间以 <b>Unicode 码位</b>计，左闭右开，必须落在原文内；越界抛 {@link EvidenceOutOfRangeException}（→ E2002）</li>
  *   <li>未命中词典时返回 {@link Draft#degraded(String, Map)}，<b>不抛异常</b>，交由接入层降级落库</li>
- *   <li>标题只允许是原文的<b>连续片段</b>；一旦被截断即降低 {@code c_title}</li>
+ *   <li>标题只允许是原文的<b>连续片段</b>；只有<b>真的被截断</b>才降低 {@code c_title}（B2）</li>
+ *   <li>判出类型但找不到证据区间时，{@code c_type} 压到 {@code c_typeEvidenceMissing} 以下（B1）</li>
  * </ul>
+ *
+ * <p>阈值均来自配置（评审非阻塞 4），构造函数同时提供默认值版本，便于纯单测直接 {@code new}。
  */
 @Component
 public class RuleExtractor {
@@ -30,17 +35,34 @@ public class RuleExtractor {
 
     /** 类型由词典唯一命中时的置信度 */
     static final double C_TYPE_EXACT = 1.0;
-    /** 类型只能靠同义词等非首选词命中时的置信度 */
+    /** 类型只能靠正则/同义词等"建议"命中时的置信度 */
     static final double C_TYPE_SUGGESTED = 0.6;
+    /** 判出类型但没有任何证据区间时的置信度（B1：必须显著低于 0.6） */
+    static final double C_TYPE_EVIDENCE_MISSING = 0.3;
     /** 标题为原文完整连续片段 */
     static final double C_TITLE_EXACT = 1.0;
-    /** 标题被截断到 TITLE_MAX */
+    /** 标题确实被截断到 {@link #TITLE_MAX} */
     static final double C_TITLE_TRUNCATED = 0.5;
 
-    private final RulePrefilter rulePrefilter;
+    /** 词典"唯一命中"判定阈值，可通过 {@code glean.task.extract.exact-score} 配置（非阻塞 4） */
+    static final double DEFAULT_EXACT_SCORE = 0.85;
 
+    private static final Logger log = LoggerFactory.getLogger(RuleExtractor.class);
+
+    private final RulePrefilter rulePrefilter;
+    private final double exactScore;
+
+    /** 纯单测/默认构造：阈值取 {@link #DEFAULT_EXACT_SCORE} */
     public RuleExtractor(RulePrefilter rulePrefilter) {
+        this(rulePrefilter, DEFAULT_EXACT_SCORE);
+    }
+
+    /** Spring 注入用：多个构造函数时必须显式标注，否则 Spring 找不到"默认构造函数"而启动失败 */
+    @Autowired
+    public RuleExtractor(RulePrefilter rulePrefilter,
+                         @Value("${glean.task.extract.exact-score:0.85}") double exactScore) {
         this.rulePrefilter = rulePrefilter;
+        this.exactScore = exactScore;
     }
 
     /** 原文的全部码位数（emoji 等代理对按 1 计） */
@@ -62,7 +84,8 @@ public class RuleExtractor {
         try {
             result = rulePrefilter.evaluate(text);
         } catch (RuntimeException e) {
-            // 词典不可用不应导致任务丢失
+            // B5：主抽取路径不得静默吞异常——保留栈，便于定位
+            log.warn("规则初筛执行失败，降级为无类型 textLength={}", codePointLength(text), e);
             return Draft.degraded("PREFILTER_UNAVAILABLE", evidence);
         }
 
@@ -72,21 +95,29 @@ public class RuleExtractor {
             return Draft.degraded("LEXICON_MISS", evidence);
         }
 
-        double cType = result.score() >= 0.85 ? C_TYPE_EXACT : C_TYPE_SUGGESTED;
+        // B1：判出类型但找不到证据区间时，不能仍然给满分
+        boolean typeEvidenceMissing = !evidence.containsKey("type");
+        double cType;
+        if (typeEvidenceMissing) {
+            cType = C_TYPE_EVIDENCE_MISSING;
+        } else if (result.score() >= exactScore) {
+            cType = C_TYPE_EXACT;
+        } else {
+            cType = C_TYPE_SUGGESTED;
+        }
 
         Map<String, Double> parts = new LinkedHashMap<>();
         parts.put("c_type", cType);
 
-        String title = buildTitle(text, evidence);
+        TitleResult title = buildTitle(text, evidence);
         if (title == null) {
             parts.put("c_title", 0.0);
-            return new Draft(type, null, evidence, parts, "TITLE_UNAVAILABLE");
+            return new Draft(type, null, evidence, parts, "TITLE_UNAVAILABLE", typeEvidenceMissing);
         }
-        parts.put("c_title", evidence.containsKey("title")
-                && evidence.get("title").length() < codePointLength(text)
-                ? C_TITLE_TRUNCATED : C_TITLE_EXACT);
+        // B2：只用真实的"是否被截断"判断，不再拿长度差猜
+        parts.put("c_title", title.truncated() ? C_TITLE_TRUNCATED : C_TITLE_EXACT);
 
-        return new Draft(type, title, evidence, parts, null);
+        return new Draft(type, title.text(), evidence, parts, null, typeEvidenceMissing);
     }
 
     /**
@@ -126,16 +157,19 @@ public class RuleExtractor {
         return EvidenceSpan.of(text, cpStart, cpEnd);
     }
 
+    /** 标题结果的内部载体：正文 + 是否<b>真的</b>被截断（B2） */
+    record TitleResult(String text, boolean truncated) {
+    }
+
     /**
-     * 标题：取原文第一个句读/换行之前的连续片段，去首尾空白；超过 60 码位则截断。
+     * 标题：取原文第一个句读/换行之前的连续片段，去首尾空白；超过 {@link #TITLE_MAX} 码位则截断。
      * 返回 {@code null} 表示原文只含空白，无可截取内容。
      */
-    private String buildTitle(String text, Map<String, EvidenceSpan> evidence) {
+    private TitleResult buildTitle(String text, Map<String, EvidenceSpan> evidence) {
         String stripped = text.strip();
         if (stripped.isEmpty()) {
             return null;
         }
-        // 在码位维度上定位第一段
         int[] points = stripped.codePoints().toArray();
         int endIndex = points.length;
         for (int i = 0; i < points.length; i++) {
@@ -145,7 +179,6 @@ public class RuleExtractor {
             }
         }
         if (endIndex == 0) {
-            // 首字符就是标点，退化到整段
             endIndex = points.length;
         }
 
@@ -161,8 +194,8 @@ public class RuleExtractor {
             return null;
         }
 
-        // 在原始（未 strip）文本里定位该片段的码位区间，保证 evidence 指向原文
-        int cpOffsetOfStripped = codePointLength(text.substring(0, text.indexOf(stripped)));
+        int strippedStart = text.indexOf(stripped);
+        int cpOffsetOfStripped = strippedStart <= 0 ? 0 : codePointLength(text.substring(0, strippedStart));
         int cpStart = cpOffsetOfStripped + leadTrim;
         int cpEnd = cpOffsetOfStripped + tailTrim;
 
@@ -171,6 +204,6 @@ public class RuleExtractor {
 
         EvidenceSpan span = EvidenceSpan.of(text, cpStart, effectiveEnd);
         evidence.put("title", span);
-        return span.text();
+        return new TitleResult(span.text(), truncated);
     }
 }
