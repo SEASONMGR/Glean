@@ -27,7 +27,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -58,9 +58,9 @@ class TaskSkeletonWithoutRedisIntegrationTest {
     private MockMvc mockMvc;
 
     @DynamicPropertySource
-    static void disableExternalProcess(DynamicPropertyRegistry registry) {
-        registry.add("glean.external.auto-start", () -> "false");
-        registry.add("glean.external.enabled", () -> "false");
+    static void isolate(DynamicPropertyRegistry registry) {
+        // 每次 JVM 唯一的消费组后缀 + 不拉起 external（返修 R1）
+        TestSuiteIsolation.register(registry);
     }
 
     @BeforeEach
@@ -72,7 +72,8 @@ class TaskSkeletonWithoutRedisIntegrationTest {
 
     @Test
     void messageSurvivesRedisOutageAndBecomesTaskAfterRecovery() throws Exception {
-        assumeTrue(TestDataSourceConfig.isAvailable(), "PostgreSQL 不可用，跳过集成测试");
+        // 不再 assumeTrue 跳过：环境缺失必须让测试失败（见返修 T1）
+        assertThat(TestDataSourceConfig.resolveUrl()).endsWith("/" + TestDataSourceConfig.TARGET_DATABASE);
 
         // 1. 正常投递，记下 messageId
         String phone = "135" + String.format("%08d", ThreadLocalRandom.current().nextInt(100_000_000));

@@ -5,50 +5,55 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 在 Windows 上发现 Docker 桌面/引擎为本机 postgres 容器分配的动态端口。
+ * 发现 Docker 为 postgres 容器映射到本机的端口（返修 T2 后已收窄）。
  *
- * <p>com.docker.backend 每次启动会把端口映射监听在
- * {@code %LOCALAPPDATA%\Docker\run\dockerVpnKit.<port>.sock}（旧版为 {@code dockerForWinNat.<port>.sock}），
- * 2026 年的 Docker Desktop 不再写入固定的 {@code ListenAddr} 文件，因此这里：
+ * <p><b>不再盲扫 4xxxx–6xxxx</b>：只认两类<b>有据可查</b>的来源
  * <ol>
- *   <li>列出用户 Docker 运行目录下所有 {@code *.sock} 记录的端口号；</li>
- *   <li>按端口从高到低尝试，登录探测由调用方完成；</li>
- *   <li>同时读取 {@code %USERPROFILE%\.docker\} 下可能存在的 {@code ListenAddr} / {@code listen_addr}，
- *       兼容手动端口映射的旧环境。</li>
+ *   <li>{@code %LOCALAPPDATA%\Docker\run\dockerVpnKit.<port>.sock} —— Docker Desktop 为
+ *       每个已发布端口建立的监听 socket，文件名本身就是映射事实；</li>
+ *   <li>{@code GLEAN_TEST_DB_PORTS=5433,5434} —— 由人显式指定的端口。</li>
  * </ol>
- * 找不到时返回 null，由调用方退回 5432。
+ * 两者都会再经 {@code canConnect} 用 glean 账号登录校验，连不上就跳过。
+ * 连"能不能连上"都不确定时返回 null，由调用方失败退出，绝不盲猜。
  */
 final class DockerPortDiscovery {
 
     private static final Pattern SOCK_PORT = Pattern.compile("(\\d{4,5})\\.sock$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern ADDR_PORT =
-            Pattern.compile("127\\.0\\.0\\.1:(\\d{4,5})|tcp://0\\.0\\.0\\.0:(\\d{4,5})|:(\\d{4,5})\\b");
 
     private DockerPortDiscovery() {
     }
 
     static Integer findPostgresPort() {
-        List<Integer> candidates = new ArrayList<>();
+        LinkedHashSet<Integer> candidates = new LinkedHashSet<>();
         candidates.addAll(socketPorts());
-        candidates.addAll(legacyListenAddressPorts());
-        // 约定之外的显式端口（例如本机自建的临时实例），按 ``GLEAN_TEST_DB_PORTS=5433,5434`` 追加
         candidates.addAll(extraPorts());
-        // 桌面端口一般在高位段，优先探测；去重保序
-        List<Integer> unique = candidates.stream().distinct().sorted((a, b) -> Integer.compare(b, a)).toList();
-        for (Integer port : unique) {
-            if (port != 6379 && TestDataSourceConfig.canConnect(port)) {
+        // 新端口优先（Docker Desktop 每次重启会换一个），逐个校验登录
+        List<Integer> ordered = new ArrayList<>(candidates);
+        ordered.sort((a, b) -> Integer.compare(b, a));
+        for (Integer port : ordered) {
+            if (canConnectSafely(port)) {
                 return port;
             }
         }
         return null;
     }
 
+    private static boolean canConnectSafely(int port) {
+        try {
+            return TestDataSourceConfig.canConnect(port);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** 由人显式指定的候选端口，不做任何猜测 */
     private static List<Integer> extraPorts() {
         List<Integer> ports = new ArrayList<>();
         String raw = System.getenv("GLEAN_TEST_DB_PORTS");
@@ -65,53 +70,45 @@ final class DockerPortDiscovery {
         return ports;
     }
 
+    /** Docker Desktop 为已发布端口建的监听 socket：文件名里的端口就是映射端口 */
     private static List<Integer> socketPorts() {
         List<Integer> ports = new ArrayList<>();
         String localAppData = System.getenv("LOCALAPPDATA");
         if (localAppData == null) {
             return ports;
         }
-        File[] runDirs = {
-                new File(localAppData, "Docker\\run"),
-                new File(localAppData, "Docker")
-        };
-        for (File dir : runDirs) {
-            File[] socks = dir.listFiles((d, name) -> name.toLowerCase(Locale.ROOT).endsWith(".sock"));
-            if (socks == null) {
-                continue;
-            }
-            for (File sock : socks) {
-                Matcher m = SOCK_PORT.matcher(sock.getName());
-                if (m.find()) {
-                    ports.add(Integer.parseInt(m.group(1)));
-                }
+        File runDir = new File(localAppData, "Docker" + File.separator + "run");
+        File[] socks = runDir.listFiles((d, name) -> name.toLowerCase(Locale.ROOT).endsWith(".sock"));
+        if (socks == null) {
+            return ports;
+        }
+        for (File sock : socks) {
+            Matcher m = SOCK_PORT.matcher(sock.getName());
+            if (m.find()) {
+                ports.add(Integer.parseInt(m.group(1)));
             }
         }
         return ports;
     }
 
-    private static List<Integer> legacyListenAddressPorts() {
+    /** 保留：从 docker 配置里读取显式 listen 地址（手动映射的老环境） */
+    static List<Integer> legacyListenAddressPorts() {
         List<Integer> ports = new ArrayList<>();
         String userHome = System.getProperty("user.home");
         if (userHome == null) {
             return ports;
         }
-        Path dockerDir = Path.of(userHome, ".docker");
-        File[] files = dockerDir.toFile().listFiles((d, name) ->
-                name.toLowerCase(Locale.ROOT).contains("listen") || name.toLowerCase(Locale.ROOT).contains("port"));
+        File[] files = Path.of(userHome, ".docker").toFile()
+                .listFiles((d, name) -> name.toLowerCase(Locale.ROOT).contains("listen"));
         if (files == null) {
             return ports;
         }
         for (File file : files) {
             try {
                 String text = Files.readString(file.toPath(), StandardCharsets.UTF_8);
-                Matcher m = ADDR_PORT.matcher(text);
+                Matcher m = Pattern.compile("127\\.0\\.0\\.1:(\\d{4,5})").matcher(text);
                 while (m.find()) {
-                    for (int g = 1; g <= 3; g++) {
-                        if (m.group(g) != null) {
-                            ports.add(Integer.parseInt(m.group(g)));
-                        }
-                    }
+                    ports.add(Integer.parseInt(m.group(1)));
                 }
             } catch (Exception ignored) {
                 // 读不到就跳过

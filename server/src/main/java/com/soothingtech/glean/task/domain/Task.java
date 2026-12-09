@@ -1,5 +1,7 @@
 package com.soothingtech.glean.task.domain;
 
+import com.soothingtech.glean.common.BizException;
+import com.soothingtech.glean.common.ErrorCodes;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -114,7 +116,22 @@ public class Task {
         touch();
     }
 
+    /**
+     * 状态迁移的唯一入口（返修 N5）：先由 {@link TaskStatus#canTransitionTo(TaskStatus)} 判定，
+     * 非法迁移抛 {@link BizException}(E2006)，且**不改动任何字段**。
+     *
+     * <p>#34 的确认 / 完成 / 取消 / 撤销写操作将直接复用此入口，不再各自判状态。
+     */
     public void changeStatus(TaskStatus target) {
+        // 同状态幂等：允许，不触发迁移校验（避免重复确认报错）
+        if (target == this.status) {
+            return;
+        }
+        if (!this.status.canTransitionTo(target)) {
+            throw new BizException(ErrorCodes.TASK_ILLEGAL_TRANSITION, 409,
+                    "非法状态迁移：" + this.status.code() + " → "
+                            + (target == null ? "null" : target.code()));
+        }
         this.status = target;
         touch();
     }

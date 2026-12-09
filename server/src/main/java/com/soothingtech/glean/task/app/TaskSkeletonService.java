@@ -94,9 +94,11 @@ public class TaskSkeletonService {
         try {
             taskRepository.saveAndFlush(task);
         } catch (DataIntegrityViolationException e) {
-            // uq_task_fragment 兜底：并发重复投递只留一条
-            log.debug("唯一索引拦下重复任务 messageId={}", messageId);
-            return false;
+            // 并发重复投递：唯一索引 uq_task_fragment 已拦下。
+            // 绝不能在当前事务里 return false —— 事务已被标记 rollback-only。
+            // 抛出让事务回滚，由上层 MessageIngestedConsumer 当作"重复，忽略"。
+            log.debug("唯一索引拦下重复任务 messageId={}，回滚交上层忽略", messageId);
+            throw new DuplicateTaskException(String.valueOf(messageId), e);
         }
         revisionRepository.save(new TaskRevision(task.getId(), task.getVersion(), TaskRevision.ACTION_CREATED,
                 Map.of(), Map.of("title", task.getTitle(), "status", task.getStatus().code()),

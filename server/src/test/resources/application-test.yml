@@ -1,6 +1,9 @@
-# 集成测试专用配置：独立测试库 glean_task_test，避免与 ingest 测试及开发库 glean 互相污染
+# 集成测试专用配置：独立测试库 glean_task_test + 独立 Redis 库号，避免与 ingest 测试及开发环境互相污染
 # 首次运行前需创建：docker exec glean-postgres psql -U glean -d postgres -c 'CREATE DATABASE glean_task_test;'
-# Flyway 会在该库自动建表（V1→V5）；Redis 仍用本机开发实例，但消费组名带 task 后缀，不与他人抢消息
+# Flyway 会在该库自动建表（V1→V7）
+#
+# 注意：spring.datasource.url 这里只是占位，实际地址由 TestDataSourceConfig 运行时解析
+# （显式配置优先，找不到库直接失败，不回落到 postgres 维护库）。
 spring:
   datasource:
     url: jdbc:postgresql://localhost:5432/glean_task_test
@@ -10,6 +13,7 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
+    open-in-view: false
 
   flyway:
     enabled: true
@@ -19,8 +23,16 @@ spring:
     redis:
       host: localhost
       port: 6379
+      # 与开发环境（db 0）隔离：测试只读写 db 15，不再往 glean:events:message_ingested 真写事件（返修 R1）
+      database: 15
 
 glean:
+  task:
+    # 测试消费组名加固定 test 后缀 + JVM 随机串，避免与其他测试/开发实例抢同一组消息（返修 R1）
+    consumer-group-suffix: "test"
+    # 测试里把 claim 空闲门槛调小，便于验证 pending 重试（返修 C1）
+    claim-idle-seconds: 2000
+    max-delivery-attempts: 2
   # 集成测试不拉起 external（OCR/ASR）子进程
   external:
     enabled: false

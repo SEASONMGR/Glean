@@ -16,6 +16,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -30,7 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -61,6 +63,11 @@ class TaskSkeletonIntegrationTest {
     @Autowired
     private MessageIngestedConsumer consumer;
 
+    @DynamicPropertySource
+    static void isolate(DynamicPropertyRegistry registry) {
+        TestSuiteIsolation.register(registry);
+    }
+
     @Autowired
     private TaskSkeletonService skeletonService;
 
@@ -80,8 +87,10 @@ class TaskSkeletonIntegrationTest {
 
     @BeforeEach
     void setupMockMvc() {
-        // 本机开发环境可能没有 Docker：缺库时跳过，不把环境缺失当成功能失败
-        assumeTrue(TestDataSourceConfig.isAvailable(), "PostgreSQL 不可用，跳过集成测试");
+        // 不再 assumeTrue 跳过：环境缺失必须让测试失败（见返修 T1）
+        assertThat(TestDataSourceConfig.resolveUrl())
+                .as("测试库必须是专用的 glean_task_test，不能是 postgres 维护库")
+                .endsWith("/" + TestDataSourceConfig.TARGET_DATABASE);
         this.mockMvc = MockMvcBuilders.webAppContextSetup(wac)
                 .apply(SecurityMockMvcConfigurers.springSecurity())
                 .build();
