@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * #32 地点对齐三档单测：唯一命中 / 多候选 / 未命中。
@@ -39,7 +38,8 @@ class PlaceAlignerTest {
 
     @BeforeEach
     void setUpUser() {
-        assumeTrue(com.soothingtech.glean.task.TestDataSourceConfig.isAvailable(), "PostgreSQL 不可用，跳过");
+        // 不再 assumeTrue 跳过：环境缺失必须让测试失败（与 #29 返修 T1 一致）
+        assertThat(com.soothingtech.glean.task.TestDataSourceConfig.resolveUrl()).endsWith("/glean_task_test");
         userId = UUID.randomUUID();
         // poi.user_id 有外键，先造一个最小 app_user
         jdbcTemplate.update("INSERT INTO app_user (id, phone, created_at, updated_at) VALUES (?, ?, now(), now())",
@@ -164,6 +164,90 @@ class PlaceAlignerTest {
                 other, "198" + String.format("%08d", Math.abs(other.hashCode()) % 100_000_000));
 
         assertThat(placeAligner.align("去菜鸟驿站取件", other).kind()).isEqualTo(PlaceMatch.MatchKind.MISS);
+    }
+
+    // ---------------- 返修 B1：单字词条不得无差别命中 ----------------
+
+    @Test
+    void b1SingleCharNameIsRejectedByDatabaseConstraint() {
+        // V8 把 ck_poi_name_len 下界收到 2。测试方法没有外层事务，
+        // 直接插入违反约束会让连接进入 aborted 状态，因此改为读 pg_constraint 验证约束定义。
+        String definition = jdbcTemplate.queryForObject(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                        + "WHERE conname = 'ck_poi_name_len' AND conrelid = 'poi'::regclass",
+                String.class);
+
+        assertThat(definition).isNotNull();
+        assertThat(definition).contains("2");
+        assertThat(definition).doesNotContain("BETWEEN 1 AND");
+    }
+
+    @Test
+    void b1SingleCharTermInLegacyRowIsIgnored() {
+        // 兼容 V8 之前遗留的 1 字数据：直接构造一个含单字名、单字别名的实体绕过仓储校验，
+        // 只验证「对齐器自己也会过滤」这一层（不再依赖改表约束，避免影响同库其它用例）。
+        Poi legacy = new Poi(userId, "菜鸟驿站", List.of("门", "驿"), "南校区", true);
+        poiRepository.save(legacy);
+
+        assertThat(legacy.matchTerms()).doesNotContain("门", "驿");
+        assertThat(legacy.matchTerms()).containsExactly("菜鸟驿站");
+
+        PlaceMatch match = placeAligner.align("明天去南门取快递", userId);
+        assertThat(match.kind()).as("遗留单字词条不得命中「南门」").isEqualTo(PlaceMatch.MatchKind.MISS);
+    }
+
+    @Test
+    void b1SingleCharAliasIsFilteredOut() {
+        // 名字合规，但别名里残留单字
+        poi("菜鸟驿站（南门）", List.of("门"), true);
+
+        PlaceMatch match = placeAligner.align("明天去南门取快递", userId);
+
+        assertThat(match.kind()).as("单字别名也要过滤").isEqualTo(PlaceMatch.MatchKind.MISS);
+        assertThat(match.placeId()).isNull();
+    }
+
+    @Test
+    void b1LongestTermWinsOverShorterSubstring() {
+        // 评审探针：词典含「医院」「校医院」，原文「去校医院复查」
+        poi("医院", List.of(), true);
+        Poi school = poi("校医院", List.of(), true);
+
+        PlaceMatch match = placeAligner.align("去校医院复查", userId);
+
+        assertThat(match.kind()).isEqualTo(PlaceMatch.MatchKind.UNIQUE);
+        assertThat(match.name()).as("最长优先，应命中校医院而不是医院").isEqualTo("校医院");
+        assertThat(match.placeId()).isEqualTo(school.getId());
+        assertThat(match.evidence()).containsEntry("matchedTerm", "校医院");
+    }
+
+    @Test
+    void b1SingleCharInsideLargerWordDoesNotMatch() {
+        // 词典含「菜鸟驿站（南门）」及其别名，原文含「南门」但不应因词内单字误命中
+        poi("菜鸟驿站（南门）", List.of("菜鸟驿站"), true);
+
+        PlaceMatch match = placeAligner.align("去南门取快递", userId);
+
+        assertThat(match.kind()).as("「南门」里的字不应被当成驿站名字命中").isEqualTo(PlaceMatch.MatchKind.MISS);
+        assertThat(match.placeId()).isNull();
+    }
+
+    @Test
+    void b1MatchTermsDropsShortTermsButKeepsLongOnes() {
+        Poi p = new Poi(userId, "菜鸟驿站", List.of("门", "驿站", "菜鸟"), "南校区", true);
+
+        assertThat(p.matchTerms()).contains("菜鸟驿站", "驿站", "菜鸟");
+        assertThat(p.matchTerms()).doesNotContain("门");
+    }
+
+    @Test
+    void b1TwoCharNameStillMatchesNormally() {
+        poi("南门", List.of(), true);
+
+        PlaceMatch match = placeAligner.align("明天去南门取快递", userId);
+
+        assertThat(match.kind()).isEqualTo(PlaceMatch.MatchKind.UNIQUE);
+        assertThat(match.name()).isEqualTo("南门");
     }
 
     @Test

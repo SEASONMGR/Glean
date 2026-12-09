@@ -59,17 +59,46 @@ public class PlaceAligner {
             return PlaceMatch.none();
         }
 
-        // 命中的 POI（按首次出现位置排序），以及每个 POI 命中的词
-        Map<UUID, Hit> hits = new LinkedHashMap<>();
+        // 收集全部候选命中（词条已在 Poi.matchTerms 里过滤掉单字）
+        List<Hit> all = new ArrayList<>();
         for (Poi poi : dictionary) {
             for (String term : poi.matchTerms()) {
-                int index = text.indexOf(term);
-                if (index < 0) {
-                    continue;
+                int from = 0;
+                while (from <= text.length() - term.length()) {
+                    int index = text.indexOf(term, from);
+                    if (index < 0) {
+                        break;
+                    }
+                    all.add(new Hit(poi, index, term));
+                    from = index + 1;
                 }
-                hits.computeIfAbsent(poi.getId(), k -> new Hit(poi, index, term));
-                break; // 同一个 POI 只取它最长（最先匹配到）的那个写法
             }
+        }
+
+        // 最长优先 + 剔除被更长命中覆盖的区间（#32 返修 B1）：
+        // 「去南门取快递」中 `南门` 先占住区间，「门」这类更短命中就不会再算一次；
+        // 「去校医院复查」同理只会认 `校医院`，不会再拆成 `医院`。
+        all.sort((a, b) -> {
+            int byLength = Integer.compare(codepointLength(b.term()), codepointLength(a.term()));
+            return byLength != 0 ? byLength : Integer.compare(a.index(), b.index());
+        });
+        Map<UUID, Hit> hits = new LinkedHashMap<>();
+        List<Hit> chosen = new ArrayList<>();
+        for (Hit hit : all) {
+            int start = hit.index();
+            int end = start + hit.term().length();
+            // 只有当更长的命中「严格包含」当前命中时才丢弃；
+            // 同一区间被多个 POI 共用的词条要全部保留 —— 那正是"多候选"的来源。
+            boolean covered = chosen.stream().anyMatch(c -> {
+                int cs = c.index();
+                int ce = cs + c.term().length();
+                return cs <= start && ce >= end && (ce - cs) > (end - start);
+            });
+            if (covered) {
+                continue;
+            }
+            chosen.add(hit);
+            hits.putIfAbsent(hit.poi().getId(), hit);
         }
 
         if (hits.isEmpty()) {
@@ -158,6 +187,10 @@ public class PlaceAligner {
         } catch (EvidenceOutOfRangeException e) {
             return null;
         }
+    }
+
+    private static int codepointLength(String value) {
+        return value.codePointCount(0, value.length());
     }
 
     private record Hit(Poi poi, int index, String term) {
