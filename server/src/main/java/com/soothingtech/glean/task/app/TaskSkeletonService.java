@@ -118,7 +118,8 @@ public class TaskSkeletonService {
         task.setWindowStart(draft.windowStart());
         task.setWindowEnd(draft.windowEnd());
         task.setDeadline(draft.deadline());
-        task.setTimePrecision(draft.hasTime() ? draft.timePrecision().code() : null);
+        // 没有时间 → 列写 null（表示"没有时间"），而不是 UNKNOWN 这种伪值（评审非阻塞 8）
+        task.setTimePrecision(hasTime(draft) ? draft.timePrecision().code() : null);
 
         try {
             taskRepository.saveAndFlush(task);
@@ -160,10 +161,18 @@ public class TaskSkeletonService {
         evidence.put("evidence", spans);
         evidence.put("confidenceParts", draft.confidenceParts());
         evidence.put("degraded", draft.degraded());
-        evidence.put("timePrecision", draft.timePrecision().code());
+        evidence.put("timePrecision", hasTime(draft) ? draft.timePrecision().code() : null);
         if (draft.degraded()) {
             evidence.put("degradedReason", draft.degradedReason());
         }
+    }
+
+    /** 是否真的解析出了时间：三列任一非空且精度不是 UNKNOWN */
+    private static boolean hasTime(Draft draft) {
+        if (draft == null || draft.timePrecision() == null || draft.timePrecision().isUnknown()) {
+            return false;
+        }
+        return draft.windowStart() != null || draft.windowEnd() != null || draft.deadline() != null;
     }
 
     private static Map<String, Object> toJson(EvidenceSpan span) {
