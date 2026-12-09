@@ -10,6 +10,10 @@ import com.soothingtech.glean.task.domain.TaskRevision;
 import com.soothingtech.glean.task.domain.TaskRevisionRepository;
 import com.soothingtech.glean.task.domain.TaskStatus;
 import com.soothingtech.glean.task.domain.TaskType;
+import com.soothingtech.glean.task.extract.Draft;
+import com.soothingtech.glean.task.extract.EvidenceOutOfRangeException;
+import com.soothingtech.glean.task.extract.EvidenceSpan;
+import com.soothingtech.glean.task.extract.RuleExtractor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -23,10 +27,17 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * #29 任务骨架：把一条消息片段搬成一条任务，**不做抽取**。
+ * 把一条消息片段搬成一条任务，并在 #30 起接入 {@link RuleExtractor} 做规则抽取。
  *
- * <p>标题取原文首句截断、类型统一「约定」、时间与地点留空、置信度置固定值 0.50
- * （落在 0.60 以下 → 分流后属"静默"档，等 #30–#33 真正抽取后再改）。
+ * <p>抽取拿得到什么就落什么：类型、标题、证据区间来自抽取结果；
+ * 时间与地点仍为空（#31/#32 之前不解析）；置信度沿用 {@link #SKELETON_CONFIDENCE}（#33 再做加权）。
+ *
+ * <p>表结构层面 {@code task.type} 与 {@code task.title} 都是 NOT NULL（V5__task.sql），
+ * 因此"抽取未命中"不能字面留空落库，而是落一个<b>显式标记</b>：
+ * {@code type = 约定}、{@code title = 待识别任务}，同时在 {@code evidence} 里写
+ * {@code degraded = true} 与 {@code degradedReason}，供 #33 分流与前端区分"猜的"和"没猜出来的"。
+ *
+ * <p>任何抽取异常都只降级、不抛出——任务绝不能因为识别失败而丢失。
  * 溯源只走 {@link MessageQueryFacade}，不直接查 message_fragment 表。
  */
 @Service
@@ -35,8 +46,9 @@ public class TaskSkeletonService {
     /** 本片固定的置信度（#33 之前不参与真实计算） */
     public static final BigDecimal SKELETON_CONFIDENCE = new BigDecimal("0.50");
 
-    /** 标题上限 60 字，与 task.title varchar(60) 一致 */
-    private static final int TITLE_MAX = 60;
+
+    /** 抽取未命中时的占位标题：title 列 NOT NULL，用固定文案 + evidence.degraded 区分"猜的"与"没猜出来的" */
+    static final String FALLBACK_TITLE = "待识别任务";
 
     private static final Logger log = LoggerFactory.getLogger(TaskSkeletonService.class);
 
@@ -44,15 +56,18 @@ public class TaskSkeletonService {
     private final TaskRevisionRepository revisionRepository;
     private final MessageQueryFacade messageQueryFacade;
     private final ConsentFacade consentFacade;
+    private final RuleExtractor ruleExtractor;
 
     public TaskSkeletonService(TaskRepository taskRepository,
                                TaskRevisionRepository revisionRepository,
                                MessageQueryFacade messageQueryFacade,
-                               ConsentFacade consentFacade) {
+                               ConsentFacade consentFacade,
+                               RuleExtractor ruleExtractor) {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
         this.messageQueryFacade = messageQueryFacade;
         this.consentFacade = consentFacade;
+        this.ruleExtractor = ruleExtractor;
     }
 
     /**
@@ -82,14 +97,21 @@ public class TaskSkeletonService {
         }
 
         String originText = fragment.get().text() == null ? text : fragment.get().text();
+        // B4：日志禁止出现原文；排障只靠 messageId + fingerprint
+        String fingerprintForLog = fingerprint != null ? fingerprint : fragment.get().fingerprint();
         Map<String, Object> evidence = new LinkedHashMap<>();
         evidence.put("sourceType", sourceType != null ? sourceType : sourceOf(fragment.get()));
         evidence.put("fingerprint", fingerprint != null ? fingerprint : fragment.get().fingerprint());
-        evidence.put("skeleton", true);
+
+        Draft draft = extractSafely(originText, messageId, fingerprintForLog);
+        mergeEvidence(evidence, draft);
+        TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
+        String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
 
         Task task = new Task(UUID.randomUUID(), userId, messageId,
-                deriveTitle(originText), TaskType.APPOINTMENT,
-                SKELETON_CONFIDENCE, TaskStatus.CANDIDATE, evidence);
+                title, type, SKELETON_CONFIDENCE, TaskStatus.CANDIDATE, evidence);
+        // B3：降级原因必须落到 task.degraded_reason 列，列表/详情才看得到
+        task.setDegradedReason(draft.degradedReason());
 
         try {
             taskRepository.saveAndFlush(task);
@@ -106,22 +128,45 @@ public class TaskSkeletonService {
         return true;
     }
 
+    /**
+     * 抽取永不让任务丢失：识别不出、词典不可用、证据区间异常，一律降级。
+     * 只有"代码自身算错"（证据越界）会被记录成 degradedReason，仍然落库。
+     */
+    private Draft extractSafely(String originText, UUID messageId, String fingerprint) {
+        try {
+            return ruleExtractor.extract(originText);
+        } catch (EvidenceOutOfRangeException e) {
+            // B4：只记 messageId + fingerprint，绝不出现原文或原文片段
+            log.warn("抽取证据区间越界，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
+            return Draft.degraded("EVIDENCE_OUT_OF_RANGE", Map.of());
+        } catch (RuntimeException e) {
+            log.warn("抽取失败，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
+            return Draft.degraded("EXTRACT_FAILED", Map.of());
+        }
+    }
+
+    /** 把抽取结果写进 task.evidence（jsonb）：字段级区间 + 降级标记 + 分项置信度 */
+    private static void mergeEvidence(Map<String, Object> evidence, Draft draft) {
+        Map<String, Object> spans = new LinkedHashMap<>();
+        draft.evidence().forEach((field, span) -> spans.put(field, toJson(span)));
+        evidence.put("evidence", spans);
+        evidence.put("confidenceParts", draft.confidenceParts());
+        evidence.put("degraded", draft.degraded());
+        if (draft.degraded()) {
+            evidence.put("degradedReason", draft.degradedReason());
+        }
+    }
+
+    private static Map<String, Object> toJson(EvidenceSpan span) {
+        Map<String, Object> node = new LinkedHashMap<>();
+        node.put("span", java.util.List.of(span.start(), span.end()));
+        node.put("text", span.text());
+        return node;
+    }
+
+
     private static String sourceOf(MessageFragment fragment) {
         return fragment.sourceId() == null ? null : fragment.sourceId().code();
     }
 
-    /** 标题取原文第一行/第一句，去空白后按 code point 截到 60 字 */
-    static String deriveTitle(String text) {
-        String normalized = text == null ? "" : text.strip();
-        if (normalized.isEmpty()) {
-            return "待识别任务";
-        }
-        String firstLine = normalized.split("\\R", 2)[0].strip();
-        String candidate = firstLine.isEmpty() ? normalized : firstLine;
-        int[] points = candidate.codePoints().toArray();
-        if (points.length <= TITLE_MAX) {
-            return candidate;
-        }
-        return new String(points, 0, TITLE_MAX);
-    }
 }

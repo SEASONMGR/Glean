@@ -17,3 +17,9 @@ external/models/
 external/__pycache__/
 external/**/__pycache__/
 external/pip-*/
+
+# 临时构建/调试输出（mvnw ... > full.txt 之类），不入库
+full.txt
+*-output.txt
+build-output.txt
+
