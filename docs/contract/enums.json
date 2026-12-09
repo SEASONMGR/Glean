@@ -26,5 +26,12 @@
     { "code": "DONE", "db": "DONE", "label": "已完成" },
     { "code": "CANCELLED", "db": "CANCELLED", "label": "已取消" },
     { "code": "EXPIRED", "db": "EXPIRED", "label": "已过期" }
+  ],
+  "TimePrecision": [
+    { "code": "DAY", "db": "DAY", "label": "天" },
+    { "code": "HOUR", "db": "HOUR", "label": "小时" },
+    { "code": "MINUTE", "db": "MINUTE", "label": "分钟" },
+    { "code": "RANGE", "db": "RANGE", "label": "区间" },
+    { "code": "UNKNOWN", "db": "UNKNOWN", "label": "待定" }
   ]
 }

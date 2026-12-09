@@ -23,6 +23,7 @@ public record TaskDetailView(
         BigDecimal confidence,
         String status,
         String statusLabel,
+        String timePrecision,
         Map<String, Object> evidence,
         UUID sourceMessageId,
         TaskSourceView source,

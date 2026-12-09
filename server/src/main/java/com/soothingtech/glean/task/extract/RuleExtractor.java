@@ -50,18 +50,26 @@ public class RuleExtractor {
     private static final Logger log = LoggerFactory.getLogger(RuleExtractor.class);
 
     private final RulePrefilter rulePrefilter;
+    private final TimeExpressionParser timeParser;
     private final double exactScore;
 
-    /** 纯单测/默认构造：阈值取 {@link #DEFAULT_EXACT_SCORE} */
+    /** 纯单测/默认构造：阈值取 {@link #DEFAULT_EXACT_SCORE}，不做时间解析 */
     public RuleExtractor(RulePrefilter rulePrefilter) {
-        this(rulePrefilter, DEFAULT_EXACT_SCORE);
+        this(rulePrefilter, null, DEFAULT_EXACT_SCORE);
+    }
+
+    /** 纯单测：指定阈值，不做时间解析 */
+    public RuleExtractor(RulePrefilter rulePrefilter, double exactScore) {
+        this(rulePrefilter, null, exactScore);
     }
 
     /** Spring 注入用：多个构造函数时必须显式标注，否则 Spring 找不到"默认构造函数"而启动失败 */
     @Autowired
     public RuleExtractor(RulePrefilter rulePrefilter,
+                         TimeExpressionParser timeParser,
                          @Value("${glean.task.extract.exact-score:0.85}") double exactScore) {
         this.rulePrefilter = rulePrefilter;
+        this.timeParser = timeParser;
         this.exactScore = exactScore;
     }
 
@@ -74,11 +82,22 @@ public class RuleExtractor {
      * 抽取一条文本。任何"识别不出"的情况都走降级而不是抛异常；
      * 只有证据区间越界（即代码自身算错）才抛 {@link EvidenceOutOfRangeException}。
      */
+    /** 不带基准时间：只做类型/标题，时间一律 UNKNOWN */
     public Draft extract(String text) {
+        return extract(text, null);
+    }
+
+    /**
+     * 抽取一条文本，时间以 {@code capturedAt} 为基准（#31）。
+     * 任何"识别不出"的情况都走降级而不是抛异常。
+     */
+    public Draft extract(String text, java.time.OffsetDateTime capturedAt) {
         Map<String, EvidenceSpan> evidence = new LinkedHashMap<>();
         if (text == null || text.isBlank()) {
             return Draft.degraded("EMPTY_TEXT", evidence);
         }
+
+        TimeRange time = parseTimeSafely(text, capturedAt);
 
         RulePrefilter.PrefilterResult result;
         try {
@@ -86,13 +105,13 @@ public class RuleExtractor {
         } catch (RuntimeException e) {
             // B5：主抽取路径不得静默吞异常——保留栈，便于定位
             log.warn("规则初筛执行失败，降级为无类型 textLength={}", codePointLength(text), e);
-            return Draft.degraded("PREFILTER_UNAVAILABLE", evidence);
+            return Draft.degraded("PREFILTER_UNAVAILABLE", evidence, time);
         }
 
         TaskType type = resolveType(text, result.suggestedType(), evidence);
         if (type == null) {
-            // 未命中词典：不猜类型、不编标题
-            return Draft.degraded("LEXICON_MISS", evidence);
+            // 未命中词典：不猜类型、不编标题（时间仍可保留）
+            return Draft.degraded("LEXICON_MISS", evidence, time);
         }
 
         // B1：判出类型但找不到证据区间时，不能仍然给满分
@@ -112,12 +131,27 @@ public class RuleExtractor {
         TitleResult title = buildTitle(text, evidence);
         if (title == null) {
             parts.put("c_title", 0.0);
-            return new Draft(type, null, evidence, parts, "TITLE_UNAVAILABLE", typeEvidenceMissing);
+            return new Draft(type, null, evidence, parts, "TITLE_UNAVAILABLE",
+                    typeEvidenceMissing, time.windowStart(), time.windowEnd(), time.deadline(), time.precision());
         }
         // B2：只用真实的"是否被截断"判断，不再拿长度差猜
         parts.put("c_title", title.truncated() ? C_TITLE_TRUNCATED : C_TITLE_EXACT);
 
-        return new Draft(type, title.text(), evidence, parts, null, typeEvidenceMissing);
+        Draft draft = new Draft(type, title.text(), evidence, parts, null,
+                typeEvidenceMissing, null, null, null, TimePrecision.UNKNOWN);
+        return draft.withTime(time, null);
+    }
+
+    /** 时间解析失败绝不导致任务丢失：一律按"说不清"处理 */
+    private TimeRange parseTimeSafely(String text, java.time.OffsetDateTime capturedAt) {
+        if (timeParser == null || capturedAt == null) {
+            return TimeRange.unknown(null);
+        }
+        try {
+            return timeParser.parse(text, capturedAt);
+        } catch (RuntimeException e) {
+            return TimeRange.unknown(null);
+        }
     }
 
     /**
