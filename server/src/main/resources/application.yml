@@ -5,6 +5,16 @@ spring:
   application:
     name: glean-server
 
+  task:
+    scheduling:
+      # @Scheduled 默认只有 1 条线程，多个轮询任务会互相排队（OCR/ASR 长超时一旦进调度器就会卡住消费）
+      # 见返修 N1：显式配置线程池，避免任务互相阻塞
+      pool:
+        size: 4
+      shutdown:
+        await-termination: true
+        await-termination-period: 30s
+
   datasource:
     url: jdbc:postgresql://localhost:5432/glean
     username: glean

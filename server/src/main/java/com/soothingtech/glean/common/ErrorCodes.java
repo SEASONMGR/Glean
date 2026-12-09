@@ -50,4 +50,24 @@ public final class ErrorCodes {
 
     /** 限流 */
     public static final String RATE_LIMITED = "E9003";
+
+    // ===== 任务中心（glean-task）：E2xxx 段，从 E2001 起，只追加不复用 =====
+
+    /** 任务不存在（同时覆盖"存在但不属于当前用户"，避免越权探测） */
+    public static final String TASK_NOT_FOUND = "E2001";
+
+    /** 任务抽取结果不合法（字段越界 / JSON Schema 校验失败），#30 起使用 */
+    public static final String TASK_EXTRACTION_INVALID = "E2002";
+
+    /** 任务字段校验失败（用户编辑提交非法值），#34 起使用 */
+    public static final String TASK_VALIDATION_FAILED = "E2003";
+
+    /** 任务撤销窗口已过期（默认 5 分钟），#34 起使用 */
+    public static final String TASK_UNDO_EXPIRED = "E2004";
+
+    /** 模型不可用或额度耗尽，已降级为规则抽取，#35 起使用 */
+    public static final String TASK_MODEL_DEGRADED = "E2005";
+
+    /** 非法状态迁移（5.7.3.4 第 344–353 行），#34 起使用 */
+    public static final String TASK_ILLEGAL_TRANSITION = "E2006";
 }

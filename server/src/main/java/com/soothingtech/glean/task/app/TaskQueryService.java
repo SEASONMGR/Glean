@@ -1,0 +1,252 @@
+package com.soothingtech.glean.task.app;
+
+import com.soothingtech.glean.account.domain.ConsentLevel;
+import com.soothingtech.glean.account.facade.ConsentFacade;
+import com.soothingtech.glean.common.BizException;
+import com.soothingtech.glean.common.ErrorCodes;
+import com.soothingtech.glean.common.Times;
+import com.soothingtech.glean.ingest.facade.MessageFragment;
+import com.soothingtech.glean.ingest.facade.MessageQueryFacade;
+import com.soothingtech.glean.task.api.dto.TaskDetailView;
+import com.soothingtech.glean.task.api.dto.TaskListItemView;
+import com.soothingtech.glean.task.api.dto.TaskPageView;
+import com.soothingtech.glean.task.api.dto.TaskSourceView;
+import com.soothingtech.glean.task.domain.Task;
+import com.soothingtech.glean.task.domain.TaskRepository;
+import com.soothingtech.glean.task.domain.TaskStatus;
+import com.soothingtech.glean.task.domain.TaskType;
+import com.soothingtech.glean.task.facade.TaskQueryFacade;
+import com.soothingtech.glean.task.facade.TaskView;
+import jakarta.persistence.criteria.Predicate;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * 任务只读查询：游标分页列表 + 详情（含来源原文），同时实现对 view 的 {@link TaskQueryFacade}。
+ *
+ * <p>游标格式与 ingest 保持一致：{@code <ISO时间>_<UUID>}，按 (createdAt DESC, id DESC) 翻页。
+ */
+@Service
+public class TaskQueryService implements TaskQueryFacade {
+
+    private static final int DEFAULT_LIMIT = 20;
+    private static final int MAX_LIMIT = 100;
+
+    private final TaskRepository taskRepository;
+    private final MessageQueryFacade messageQueryFacade;
+    private final ConsentFacade consentFacade;
+
+    public TaskQueryService(TaskRepository taskRepository,
+                            MessageQueryFacade messageQueryFacade,
+                            ConsentFacade consentFacade) {
+        this.taskRepository = taskRepository;
+        this.messageQueryFacade = messageQueryFacade;
+        this.consentFacade = consentFacade;
+    }
+
+    @Transactional(readOnly = true)
+    public TaskPageView list(UUID userId, String statusRaw, String typeRaw, String cursor, Integer limit) {
+        requireReadable(userId);
+        TaskStatus status = statusRaw == null || statusRaw.isBlank() ? null : parseStatus(statusRaw);
+        TaskType type = typeRaw == null || typeRaw.isBlank() ? null : parseType(typeRaw);
+        int size = limit == null || limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, MAX_LIMIT);
+
+        Cursor parsed = parseCursor(cursor);
+        Specification<Task> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("userId"), userId));
+            if (status != null) {
+                predicates.add(cb.equal(root.get("status"), status));
+            }
+            if (type != null) {
+                predicates.add(cb.equal(root.get("typeDb"), type.dbValue()));
+            }
+            if (parsed != null) {
+                predicates.add(cb.or(
+                        cb.lessThan(root.get("createdAt"), parsed.time()),
+                        cb.and(
+                                cb.equal(root.get("createdAt"), parsed.time()),
+                                cb.lessThan(root.get("id"), parsed.id()))));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+
+        PageRequest pageRequest = PageRequest.of(0, size + 1,
+                Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id")));
+        List<Task> rows = taskRepository.findAll(spec, pageRequest).getContent();
+        boolean hasMore = rows.size() > size;
+        List<Task> page = hasMore ? rows.subList(0, size) : rows;
+
+        List<TaskListItemView> items = page.stream().map(TaskQueryService::toListItem).toList();
+        String nextCursor = null;
+        if (hasMore && !page.isEmpty()) {
+            Task last = page.get(page.size() - 1);
+            nextCursor = last.getCreatedAt() + "_" + last.getId();
+        }
+        return new TaskPageView(items, nextCursor);
+    }
+
+    @Transactional(readOnly = true)
+    public TaskDetailView detail(UUID userId, UUID taskId) {
+        requireReadable(userId);
+        Task task = taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "任务不存在或无权访问"));
+        MessageFragment fragment = messageQueryFacade.byId(task.getSourceMessageId()).orElse(null);
+        return new TaskDetailView(
+                task.getId(),
+                task.getTitle(),
+                task.getType() == null ? null : task.getType().code(),
+                task.getType() == null ? null : task.getType().label(),
+                Times.of(task.getWindowStart()),
+                Times.of(task.getWindowEnd()),
+                Times.of(task.getDeadline()),
+                task.getPlaceId(),
+                task.getConfidence(),
+                task.getStatus().code(),
+                task.getStatus().label(),
+                task.getEvidence(),
+                task.getSourceMessageId(),
+                toSource(fragment),
+                task.getDegradedReason(),
+                task.getVersion(),
+                Times.of(task.getCreatedAt()),
+                Times.of(task.getUpdatedAt()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<TaskView> byId(UUID userId, UUID taskId) {
+        if (userId == null || taskId == null) {
+            return Optional.empty();
+        }
+        return taskRepository.findByIdAndUserId(taskId, userId).map(TaskQueryService::toView);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<TaskView> query(UUID userId, String status, int limit) {
+        if (userId == null) {
+            return List.of();
+        }
+        int size = limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, MAX_LIMIT);
+        TaskStatus parsed = status == null || status.isBlank() ? null : parseStatus(status);
+        Specification<Task> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("userId"), userId));
+            if (parsed != null) {
+                predicates.add(cb.equal(root.get("status"), parsed));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+        return taskRepository.findAll(spec, PageRequest.of(0, size,
+                        Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))))
+                .getContent()
+                .stream()
+                .map(TaskQueryService::toView)
+                .toList();
+    }
+
+    /** 授权判断只走 ConsentFacade，不足由它抛 E5005（403，与 ingest 一致） */
+    private void requireReadable(UUID userId) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
+    }
+
+    private static TaskStatus parseStatus(String raw) {
+        TaskStatus status = TaskStatus.fromCode(raw);
+        if (status == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "status 只能是 CANDIDATE/PENDING_CONFIRM/CONFIRMED/SCHEDULED/DONE/CANCELLED/EXPIRED");
+        }
+        return status;
+    }
+
+    private static TaskType parseType(String raw) {
+        TaskType type = TaskType.fromCode(raw);
+        if (type == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "type 只能是 PICKUP/PAYMENT/BOOKING/RETURN/APPOINTMENT");
+        }
+        return type;
+    }
+
+    private static Cursor parseCursor(String cursor) {
+        if (cursor == null || cursor.isBlank()) {
+            return null;
+        }
+        String value = cursor.trim();
+        int sep = value.lastIndexOf('_');
+        if (sep <= 0 || sep == value.length() - 1) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "cursor 格式应为 <ISO时间>_<UUID>");
+        }
+        try {
+            return new Cursor(OffsetDateTime.parse(value.substring(0, sep)),
+                    UUID.fromString(value.substring(sep + 1)));
+        } catch (DateTimeParseException | IllegalArgumentException e) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "cursor 不是合法的时间或编号");
+        }
+    }
+
+    private static TaskSourceView toSource(MessageFragment fragment) {
+        if (fragment == null) {
+            return null;
+        }
+        return new TaskSourceView(
+                fragment.id(),
+                fragment.text(),
+                Times.of(fragment.capturedAt()),
+                fragment.conversationId(),
+                fragment.sourceId() == null ? null : fragment.sourceId().code());
+    }
+
+    private static TaskListItemView toListItem(Task task) {
+        return new TaskListItemView(
+                task.getId(),
+                task.getTitle(),
+                task.getType() == null ? null : task.getType().code(),
+                task.getType() == null ? null : task.getType().label(),
+                Times.of(task.getWindowStart()),
+                Times.of(task.getWindowEnd()),
+                Times.of(task.getDeadline()),
+                task.getPlaceId(),
+                task.getConfidence(),
+                task.getStatus().code(),
+                task.getStatus().label(),
+                task.getDegradedReason(),
+                task.getVersion(),
+                task.getSourceMessageId(),
+                Times.of(task.getCreatedAt()),
+                Times.of(task.getUpdatedAt()));
+    }
+
+    private static TaskView toView(Task task) {
+        return new TaskView(
+                task.getId(),
+                task.getUserId(),
+                task.getSourceMessageId(),
+                task.getTitle(),
+                task.getType() == null ? null : task.getType().code(),
+                Times.of(task.getWindowStart()),
+                Times.of(task.getWindowEnd()),
+                Times.of(task.getDeadline()),
+                task.getPlaceId(),
+                task.getConfidence() == null ? 0.0 : task.getConfidence().doubleValue(),
+                task.getStatus().code(),
+                task.getEvidence() == null ? Map.of() : task.getEvidence(),
+                task.getDegradedReason(),
+                task.getVersion(),
+                Times.of(task.getCreatedAt()),
+                Times.of(task.getUpdatedAt()));
+    }
+
+    private record Cursor(OffsetDateTime time, UUID id) {
+    }
+}
