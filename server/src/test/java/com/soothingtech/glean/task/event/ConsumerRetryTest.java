@@ -112,13 +112,12 @@ class ConsumerRetryTest {
             Thread.sleep(50);
         }
         Thread.sleep(2600);
-        long deadBefore = deadLetterIds().contains(id.getValue()) ? 1 : 0;
+        // 注意：不能断言「回收前必不在死信」——@Scheduled(fixedDelay=2000) 的轮询任务
+        // 可能已经先一步把毒消息送进死信（测试线程与后台任务赛跑）。测结果，不测过程。
         consumer.reclaimStalePending();
-        long deadAfter = deadLetterIds().contains(id.getValue()) ? 1 : 0;
 
         assertThat(stillPending(id)).as("毒消息不应永远留在 pending").isFalse();
-        assertThat(deadAfter).as("毒消息应进入死信流").isEqualTo(1);
-        assertThat(deadBefore).as("回收前不应已在死信").isZero();
+        assertThat(deadLetterIds()).as("毒消息应进入死信流").contains(id.getValue());
     }
 
     private java.util.Set<String> deadLetterIds() {

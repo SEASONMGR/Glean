@@ -58,6 +58,11 @@ public class RuleExtractor {
         this(rulePrefilter, null, DEFAULT_EXACT_SCORE);
     }
 
+    /** 纯单测：指定阈值，不做时间解析 */
+    public RuleExtractor(RulePrefilter rulePrefilter, double exactScore) {
+        this(rulePrefilter, null, exactScore);
+    }
+
     /** Spring 注入用：多个构造函数时必须显式标注，否则 Spring 找不到"默认构造函数"而启动失败 */
     @Autowired
     public RuleExtractor(RulePrefilter rulePrefilter,
